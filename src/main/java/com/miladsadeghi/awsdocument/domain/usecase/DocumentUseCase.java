@@ -37,7 +37,8 @@ public class DocumentUseCase {
   public DocumentUseCase(
       S3StorageService s3StorageService,
       DocumentRepository documentRepository,
-      OutboxEventRepository outboxEventRepository, DocumentMetadataService documentMetadataService,
+      OutboxEventRepository outboxEventRepository,
+      DocumentMetadataService documentMetadataService,
       ObjectMapper objectMapper,
       @Value("${aws.s3.bucket}") String bucket) {
 

@@ -2,10 +2,11 @@ logging:
   pattern:
     level: "%5p [%X{correlationId:-}]"
   level:
+    io.netty.bootstrap.Bootstrap: ERROR
 #    root: INFO
 #    org.springframework.web: DEBUG
 #    com.amazonaws: DEBUG
-    com.zaxxer.hikari: DEBUG
+    com.zaxxer.hikari: error
 
 spring:
   application.name: aws-document
@@ -29,7 +30,7 @@ spring:
   jpa:
     hibernate:
       ddl-auto: validate
-    show-sql: true
+    show-sql: false
     open-in-view: false
   data:
     redis:

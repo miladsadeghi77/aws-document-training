@@ -57,6 +57,10 @@ public class MetadataCache {
   }
 
   private void writeFallback(String cacheKey, DocumentMetadata metadata, Throwable t) {
-    log.warn("Cache write failed — key: {}, metadata: {} , reason: {}", cacheKey, metadata, t.getMessage());
+    if (t instanceof CallNotPermittedException) {
+      log.debug("Circuit open, skipping cache — key: {}", cacheKey);
+    } else {
+      log.warn("Cache write failed — key: {}, reason: {}", cacheKey, t.getMessage());
+    }
   }
 }

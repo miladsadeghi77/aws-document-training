@@ -1,34 +1,26 @@
 package com.miladsadeghi.awsdocument.infrastracture.sns.publisher;
 
+import io.awspring.cloud.sns.core.SnsTemplate;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import software.amazon.awssdk.services.sns.SnsClient;
-import software.amazon.awssdk.services.sns.model.PublishRequest;
-import software.amazon.awssdk.services.sns.model.PublishResponse;
-import software.amazon.awssdk.services.sns.model.SnsException;
 
 @Slf4j
 @Service
 public class SnsMessagePublisher {
 
-  private final SnsClient snsClient;
+  private final SnsTemplate snsTemplate;
   private final String topicArn;
 
-  public SnsMessagePublisher(SnsClient snsClient,
+  public SnsMessagePublisher(SnsTemplate snsTemplate,
       @Value("${aws.sns.topic-arn}") String topicArn) {
-    this.snsClient = snsClient;
+    this.snsTemplate = snsTemplate;
     this.topicArn = topicArn;
   }
 
-  public void publishRawMessage(String payload) throws SnsException {
-      PublishRequest request = PublishRequest.builder()
-          .topicArn(topicArn)
-          .message(payload)
-          .subject("DocumentUploaded")
-          .build();
-
-      PublishResponse response = snsClient.publish(request);
-      log.info("Raw message published to SNS — messageId: {}", response.messageId());
+  public void publishRawMessage(String payload) {
+    // String payload is sent as-is (not JSON-wrapped) via StringMessageConverter
+    snsTemplate.sendNotification(topicArn, payload, "DocumentUploaded");
+    log.info("Raw message published to SNS — topic: {}", topicArn);
   }
 }

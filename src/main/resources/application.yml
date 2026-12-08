@@ -37,11 +37,25 @@ spring:
       host: localhost
       port: 6380
       timeout: 500ms
+  cloud:
+    aws:
+      credentials:
+        access-key: ${aws.credentials.access-key}
+        secret-key: ${aws.credentials.secret-key}
+      region:
+        static: ${aws.s3.region}
+      sqs:
+        # Same LocalStack override used by the manual AWS SDK clients (port 4606 in docker-compose)
+        endpoint: ${AWS_ENDPOINT:http://localhost:4606}
+        queue-not-found-strategy: FAIL
+        listener:
+          max-messages-per-poll: 10
+          poll-timeout: 20s
 aws:
   sns:
     topic-arn: ${SNS_TOPIC_ARN:arn:aws:sns:us-east-1:000000000000:oms-document-uploaded}
   sqs:
-    queue-url: ${SQS_QUEUE_URL:http://localhost:4566/000000000000/oms-documents}
+    queue-name: ${SQS_QUEUE_NAME:oms-documents}
   credentials:
     access-key: "test"
     secret-key: "test"

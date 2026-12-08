@@ -4,7 +4,7 @@ services:
     container_name: oms-localstack
 
     ports:
-      - "4566:4566"
+      - "4606:4566"
 
     environment:
       SERVICES: s3,sqs,sns,dynamodb,secretsmanager,ssm,iam,sts

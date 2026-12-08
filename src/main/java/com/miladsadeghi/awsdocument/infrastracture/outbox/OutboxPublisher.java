@@ -12,7 +12,6 @@ import lombok.extern.slf4j.Slf4j;
 import org.slf4j.MDC;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
-import software.amazon.awssdk.services.sns.model.SnsException;
 
 @Service
 @Slf4j
@@ -45,7 +44,7 @@ public class OutboxPublisher {
         event.setPublishedAt(Instant.now());
         log.info("Published outbox event with ID: {}", event.getId());
 
-      } catch (SnsException e) {
+      } catch (Exception e) {
         log.error("SNS publish failed — id: {}", event.getId(), e);
         event.setStatus(OutboxStatus.FAILED);
         event.setRetryCount(event.getRetryCount() + 1);

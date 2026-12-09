@@ -45,16 +45,16 @@ spring:
       region:
         static: ${aws.s3.region}
       sqs:
-        # Same LocalStack override used by the manual AWS SDK clients (port 4606 in docker-compose)
-        endpoint: ${AWS_ENDPOINT:http://localhost:4606}
+        # Same LocalStack override used by the manual AWS SDK clients (port 4566 in docker-compose)
+        endpoint: ${AWS_ENDPOINT:http://localhost:4566}
         queue-not-found-strategy: FAIL
         listener:
           max-messages-per-poll: 10
           poll-timeout: 20s
       sns:
-        endpoint: ${AWS_ENDPOINT:http://localhost:4606}
+        endpoint: ${AWS_ENDPOINT:http://localhost:4566}
       dynamodb:
-        endpoint: ${AWS_ENDPOINT:http://localhost:4606}
+        endpoint: ${AWS_ENDPOINT:http://localhost:4566}
 aws:
   sns:
     topic-arn: ${SNS_TOPIC_ARN:arn:aws:sns:us-east-1:000000000000:oms-document-uploaded}
@@ -65,7 +65,7 @@ aws:
     secret-key: "test"
   s3:
     bucket: oms-documents
-    endpoint: ${AWS_ENDPOINT:https://s3.amazonaws.com}
+    endpoint: ${AWS_ENDPOINT:http://localhost:4566}
     region: ${AWS_REGION:us-east-1}
   dynamodb:
     table-name: oms-document-processing

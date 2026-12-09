@@ -30,8 +30,7 @@ public class DocumentProcessingConsumer {
       documentProcessor.process(event);
       log.info("Message processed — documentKey: {}", event.documentKey());
     } catch (Exception e) {
-      log.error("Failed to process message — documentKey: {}, error: {}",
-          event.documentKey(), e.getMessage());
+      log.error("Failed to process message — documentKey: {}", event.documentKey(), e);
       // Rethrow so acknowledgement mode ON_SUCCESS leaves the message for retry / DLQ
       throw e;
     } finally {

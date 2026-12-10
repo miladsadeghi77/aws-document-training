@@ -10,14 +10,16 @@ logging:
 
 spring:
   application.name: aws-document
+  config:
+    import: aws-secretsmanager:oms/db
   task:
     scheduling:
       pool:
         size: 3
   datasource:
-      url: jdbc:postgresql://localhost:5436/oms
-      username: oms
-      password: oms
+      url: ${DB_URL:jdbc:postgresql://localhost:5436/oms}
+      username: ${db.username}
+      password: ${db.password}
       hikari:
         maximum-pool-size: 10
         minimum-idle: 2
@@ -58,6 +60,8 @@ spring:
       s3:
         endpoint: ${AWS_ENDPOINT:http://localhost:4566}
         path-style-access-enabled: true
+      secretsmanager:
+        endpoint: ${AWS_ENDPOINT:http://localhost:4566}
 aws:
   sns:
     topic-arn: ${SNS_TOPIC_ARN:arn:aws:sns:us-east-1:000000000000:oms-document-uploaded}

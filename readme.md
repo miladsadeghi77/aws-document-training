@@ -2,12 +2,12 @@
 
 ![Java](https://img.shields.io/badge/Java-21-orange)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.1-brightgreen)
-![AWS SDK](https://img.shields.io/badge/AWS%20SDK-v2-yellow)
+![Spring Cloud AWS](https://img.shields.io/badge/Spring%20Cloud%20AWS-4.2.2-blue)
 ![LocalStack](https://img.shields.io/badge/LocalStack-enabled-blue)
 
 A production-style Spring Boot application built as part of a structured AWS learning course for Java backend developers.
 
-The project integrates with AWS services using **AWS SDK v2**, developed and tested locally with **LocalStack**, so no real AWS account is required. PostgreSQL (via Flyway) stores documents and the outbox. Redis caches document metadata, with a Resilience4j circuit breaker so a cache failure falls through to S3.
+The project integrates with AWS through **Spring Cloud AWS** (AWS SDK v2 under the hood), developed and tested locally with **LocalStack**, so no real AWS account is required. PostgreSQL (via Flyway) stores documents and the outbox, with DB credentials loaded from **Secrets Manager**. Redis caches document metadata, with a Resilience4j circuit breaker so a cache failure falls through to S3.
 
 ---
 
@@ -30,18 +30,19 @@ The project integrates with AWS services using **AWS SDK v2**, developed and tes
 
 ## Tech Stack
 
-| Layer            | Technology                    |
-|------------------|-------------------------------|
-| Language         | Java 21                       |
-| Framework        | Spring Boot 4.1.1             |
-| AWS SDK          | AWS SDK v2 (2.25.40)          |
-| Local AWS        | LocalStack                    |
-| Database         | PostgreSQL 16, Flyway         |
-| Cache            | Redis 7, Spring Data Redis    |
-| Resilience       | Resilience4j 2.4.0            |
-| Containerization | Docker / Docker Compose       |
-| Build            | Maven                         |
-| Utilities        | Lombok, Jackson               |
+| Layer            | Technology                         |
+|------------------|------------------------------------|
+| Language         | Java 21                            |
+| Framework        | Spring Boot 4.1.1                  |
+| AWS integration  | Spring Cloud AWS 4.2.2             |
+| Local AWS        | LocalStack                         |
+| Database         | PostgreSQL 16, Flyway              |
+| Secrets          | AWS Secrets Manager                |
+| Cache            | Redis 7, Spring Data Redis         |
+| Resilience       | Resilience4j 2.4.0                 |
+| Containerization | Docker / Docker Compose            |
+| Build            | Maven                              |
+| Utilities        | Lombok, Jackson                    |
 
 ---
 
@@ -56,8 +57,8 @@ The project integrates with AWS services using **AWS SDK v2**, developed and tes
 | DynamoDB: Key design, Query vs Scan, GSI, Idempotency       | ✅ Complete  |
 | RDS with Spring Boot (PostgreSQL, Flyway)                   | ✅ Complete  |
 | ElastiCache (Redis) and a Resilience4j circuit breaker      | ✅ Complete  |
-| Spring Cloud AWS                                            | ⬜ Pending   |
-| Secrets Manager                                             | ⬜ Pending   |
+| Spring Cloud AWS (S3, SQS, SNS, DynamoDB starters)          | ✅ Complete  |
+| Secrets Manager (DB credentials via `spring.config.import`) | ✅ Complete  |
 | Parameter Store                                             | ⬜ Pending   |
 | Lambda                                                      | ⬜ Pending   |
 | API Gateway                                                 | ⬜ Pending   |
@@ -94,7 +95,7 @@ DocumentController
      │                                    │
      │                                    ▼
      │                         DocumentProcessingConsumer
-     │                         (long poll, up to 10 messages)
+     │                         (@SqsListener + @SnsNotificationMessage)
      │                                    │
      │                                    ▼
      │                            DocumentProcessor
@@ -133,7 +134,14 @@ DocumentController
 ### DynamoDB
 
 - Processing steps are stored in the `oms-document-processing` table, keyed by `documentKey` (partition) and `step` (sort)
-- `ProcessingStep` models a step, `ProcessingStepRepository` handles persistence, and `DynamoDbConfig` wires the client
+- `ProcessingStep` is the domain model; `ProcessingStepEntity` is the `@DynamoDbBean` mapping
+- `ProcessingStepRepository` uses the autoconfigured `DynamoDbEnhancedClient` (conditional put for idempotency)
+
+### Secrets Manager
+
+- Datasource username and password come from secret `oms/db` via `spring.config.import: aws-secretsmanager:oms/db`
+- Secret JSON keys are `db.username` and `db.password` (LocalStack values: `oms` / `oms`)
+- JDBC URL remains configurable with `DB_URL` (default `jdbc:postgresql://localhost:5436/oms`)
 
 ### Redis
 
@@ -150,12 +158,17 @@ DocumentController
 
 ### SQS + SNS
 
-- After the outbox publisher runs, the event is published to the SNS topic `oms-document-uploaded`
+- After the outbox publisher runs, the event is published to SNS with `SnsTemplate`
 - SNS fans out to three SQS queues simultaneously
-- A background consumer long-polls the `oms-documents` queue and processes up to 10 messages per receive
-- The SNS envelope is unwrapped before processing
-- Failed messages retry up to 3 times, then move to the Dead Letter Queue
-- Poison messages (deserialization failures) are deleted immediately
+- `DocumentProcessingConsumer` uses `@SqsListener` with acknowledgement mode `ON_SUCCESS`
+- `@SnsNotificationMessage` unwraps the SNS envelope into `DocumentUploadedEvent`
+- Failed processing is not acknowledged, so SQS retries; after 3 receives the message moves to the DLQ
+
+### Spring Cloud AWS
+
+- Starters: `sqs`, `sns`, `dynamodb`, `s3`, `secrets-manager`
+- Clients and templates are autoconfigured; LocalStack endpoints live under `spring.cloud.aws.*`
+- S3 uses path-style access for LocalStack (`path-style-access-enabled: true`)
 
 ---
 
@@ -195,12 +208,8 @@ src/main/java/com/miladsadeghi/awsdocument/
     ├── cache/
     │   ├── CircuitBreakerLogger.java
     │   └── MetadataCache.java
-    ├── config/
-    │   ├── DynamoDbConfig.java
-    │   ├── S3Config.java
-    │   ├── S3PresignerConfig.java
-    │   ├── SnsConfig.java
-    │   └── SqsConfig.java
+    ├── dynamodb/
+    │   └── ProcessingStepEntity.java
     ├── outbox/
     │   └── OutboxPublisher.java
     ├── persistance/
@@ -228,9 +237,9 @@ src/main/resources/
     └── V1__create_documents_and_outbox.sql
 ```
 
-Outside `src/`, `init/` holds the LocalStack resource setup and `docker-compose.yml` starts LocalStack, PostgreSQL, and Redis.
+Outside `src/`, `init/` holds the LocalStack resource setup and `docker-compose.yml` starts LocalStack, PostgreSQL, and Redis. Create the DB secret with the commands in `create-secrectsmanager.txt` (secret payload: `secret.json`).
 
-The layers follow a clean-architecture style: `api` handles HTTP, `domain` holds business logic, and `infrastracture` contains AWS clients, persistence, the outbox publisher, and the Redis cache.
+The layers follow a clean-architecture style: `api` handles HTTP, `domain` holds business logic, and `infrastracture` contains messaging, DynamoDB persistence, the outbox publisher, and the Redis cache. AWS clients are provided by Spring Cloud AWS autoconfiguration.
 
 ---
 
@@ -255,11 +264,11 @@ This starts:
 |------------|-----------|--------------------------|
 | LocalStack | 4566      | `localstack/localstack`  |
 | PostgreSQL | 5436      | `postgres:16-alpine`     |
-| Redis      | 7000      | `redis:7`                |
+| Redis      | 6380      | `redis:7`                |
 
-Database name, user, and password are all `oms`. Flyway applies `V1__create_documents_and_outbox.sql` when the application starts, so there is no manual SQL step.
+Database name, user, and password are all `oms`. Flyway applies `V1__create_documents_and_outbox.sql` when the application starts, so there is no manual SQL step. At runtime the app reads username/password from Secrets Manager secret `oms/db`.
 
-The `init/` folder contains the LocalStack setup: the S3 buckets, the SQS queues (including the DLQ), the SNS topic with its queue subscriptions, and the DynamoDB table. Steps 4 to 7 below are the equivalent manual commands, useful if you want to understand what the setup creates or need to recreate a single resource.
+The `init/` folder contains the LocalStack setup: the S3 buckets, the SQS queues (including the DLQ), the SNS topic with its queue subscriptions, and the DynamoDB table. Steps 4 to 8 below are the equivalent manual commands, useful if you want to understand what the setup creates or need to recreate a single resource.
 
 ### 2. Configure dummy AWS credentials
 
@@ -356,7 +365,20 @@ On PowerShell, replace the `\` line continuations with a backtick.
 |---------------------------|-------------------|------------|------------------|
 | `oms-document-processing` | `documentKey` (S) | `step` (S) | `PAY_PER_REQUEST` |
 
-### 8. Run the application
+### 8. Create the Secrets Manager secret (DB credentials)
+
+```bash
+awslocal secretsmanager create-secret --name oms/db --secret-string file://secret.json
+awslocal secretsmanager get-secret-value --secret-id oms/db
+```
+
+`secret.json` in the project root:
+
+```json
+{"db.username": "oms", "db.password": "oms"}
+```
+
+### 9. Run the application
 
 **PowerShell**
 
@@ -379,21 +401,25 @@ The application listens on port **8088**.
 
 | Variable       | Description                                                                 | Example                 |
 |----------------|-----------------------------------------------------------------------------|-------------------------|
-| `AWS_ENDPOINT` | Overrides the AWS endpoint. Set it for LocalStack, leave unset for real AWS | `http://localhost:4566` |
+| `AWS_ENDPOINT` | Overrides AWS service endpoints under `spring.cloud.aws.*` for LocalStack   | `http://localhost:4566` |
+| `DB_URL`       | Optional JDBC URL override                                                  | `jdbc:postgresql://localhost:5436/oms` |
+| `AWS_REGION`   | Region used by Spring Cloud AWS                                             | `us-east-1`             |
 
 Local defaults in `application.yml`:
 
-| Setting        | Value                                      |
-|----------------|--------------------------------------------|
-| Server port    | `8088`                                     |
-| PostgreSQL     | `jdbc:postgresql://localhost:5436/oms`     |
-| Redis          | `localhost:7000`, command timeout `500ms`  |
-| S3 bucket      | `oms-documents`                            |
-| SNS topic      | `oms-document-uploaded`                    |
-| SQS queue      | `oms-documents`                            |
-| DynamoDB table | `oms-document-processing`                  |
+| Setting              | Value                                           |
+|----------------------|-------------------------------------------------|
+| Server port          | `8088`                                          |
+| PostgreSQL URL       | `jdbc:postgresql://localhost:5436/oms` (`DB_URL`) |
+| DB username/password | from Secrets Manager `oms/db`                   |
+| Redis                | `localhost:6380`, command timeout `500ms`       |
+| S3 bucket            | `oms-documents`                                 |
+| SNS topic            | `oms-document-uploaded`                         |
+| SQS queue            | `oms-documents`                                 |
+| DynamoDB table       | `oms-document-processing`                       |
+| Spring Cloud AWS     | `spring.cloud.aws.{s3,sqs,sns,dynamodb,secretsmanager}.endpoint` |
 
-Dummy credentials (`test` / `test`) and the `us-east-1` region are enough when running against LocalStack.
+Dummy AWS credentials (`test` / `test`) and the `us-east-1` region are enough when running against LocalStack.
 
 The Redis circuit breaker is configured under `resilience4j.circuitbreaker.instances.redis`: sliding window 10, minimum 5 calls, 50% failure rate, 10 seconds open, 3 permitted calls in half-open.
 
@@ -439,25 +465,28 @@ After an upload, the outbox publisher sends the event on its 5-second schedule. 
 - **Streaming downloads**: files are served via `StreamingResponseBody` to avoid loading large files into the heap
 - **Presigned URLs**: direct client-to-S3 transfers keep Spring Boot out of the data path
 - **SNS fan-out**: a single publish triggers all downstream consumers simultaneously
-- **At-least-once processing**: messages are not deleted on failure, so SQS retries automatically
-- **Poison message handling**: deserialization failures are deleted immediately, infrastructure failures are retried
+- **At-least-once processing**: `@SqsListener` acknowledgement mode `ON_SUCCESS` leaves failed messages for SQS retry / DLQ
+- **SNS envelope unwrapping**: `@SnsNotificationMessage` maps the SNS payload directly to `DocumentUploadedEvent`
+- **Secrets outside the repo runtime config**: DB credentials are resolved from Secrets Manager at startup
 - **Metadata cache with a circuit breaker**: Redis answers repeat metadata reads. When Redis is down or the breaker is open, the request reads S3 and the API still returns 200
-- **Environment parity**: the same code runs against LocalStack and real AWS, only the endpoint config changes
+- **Environment parity**: the same code runs against LocalStack and real AWS; LocalStack only needs `AWS_ENDPOINT` (and path-style S3)
 
 ---
 
 ## Troubleshooting
 
-| Problem                                  | Likely cause and fix                                                                                          |
-|------------------------------------------|---------------------------------------------------------------------------------------------------------------|
-| `Connection refused` on port 4566        | LocalStack is not running. Run `docker compose up -d` and check `docker compose ps`                           |
-| `Connection refused` on port 5436 or 7000 | Postgres or Redis is not running. Both come from the same `docker compose up -d`                             |
-| Flyway or Hibernate validation fails     | The database volume is from an older schema. Inspect `oms`, or recreate the `postgres_data` volume            |
-| `NoSuchBucket` / `QueueDoesNotExist`     | The `init/` setup did not run, or the container was recreated. Re-run it or use steps 4 to 7                  |
-| Consumer logs nothing after upload       | The event waits in `outbox_events` until the publisher runs. Then check that `oms-documents` is subscribed to the SNS topic (step 6) |
-| Metadata is always a cache miss          | Redis is down or the `redis` circuit breaker is open. The response still comes from S3. Check the breaker state log |
-| Presigned URL does not work from outside | The URL host must be reachable from the client, so check `AWS_ENDPOINT`                                       |
-| Messages end up in the DLQ               | Processing failed 3 times. Inspect them with `awslocal sqs receive-message` on the DLQ                        |
+| Problem                                   | Likely cause and fix                                                                                          |
+|-------------------------------------------|---------------------------------------------------------------------------------------------------------------|
+| `Connection refused` on port 4566         | LocalStack is not running. Run `docker compose up -d` and check `docker compose ps`                           |
+| `Connection refused` on port 5436 or 6380 | Postgres or Redis is not running. Both come from the same `docker compose up -d`                             |
+| App fails resolving `db.username` / password | Secret `oms/db` is missing. Create it with step 8 (`create-secrectsmanager.txt`)                           |
+| Flyway or Hibernate validation fails      | The database volume is from an older schema. Inspect `oms`, or recreate the `postgres_data` volume            |
+| `NoSuchBucket` / `QueueDoesNotExist`      | The `init/` setup did not run, or the container was recreated. Re-run it or use steps 4–7                     |
+
+| Consumer logs nothing after upload        | The event waits in `outbox_events` until the publisher runs. Then check that `oms-documents` is subscribed to the SNS topic (step 6) |
+| Metadata is always a cache miss           | Redis is down or the `redis` circuit breaker is open. The response still comes from S3. Check the breaker state log |
+| Presigned URL does not work from outside  | The URL host must be reachable from the client (`http://localhost:4566/...` with path-style). Check `AWS_ENDPOINT` |
+| Messages end up in the DLQ                | Processing failed 3 times. Inspect them with `awslocal sqs receive-message` on the DLQ                        |
 
 ---
 
@@ -484,8 +513,10 @@ Module 9  — RDS with Spring Boot               ✅ Complete
              PostgreSQL · Flyway · documents and outbox tables
 Module 10 — ElastiCache                        ✅ Complete
              Redis metadata cache · Circuit breaker
-Module 11 — Spring Cloud AWS                   🔄 In progress
-Module 12 — Secrets Manager                    ⬜
+Module 11 — Spring Cloud AWS                   ✅ Complete
+             S3 · SQS (@SqsListener) · SNS (SnsTemplate) · DynamoDB Enhanced Client
+Module 12 — Secrets Manager                    ✅ Complete
+             spring.config.import · DB credentials from oms/db
 Module 13 — Parameter Store                    ⬜
 Module 14 — Lambda for Java developers         ⬜
 Module 15 — API Gateway                        ⬜
@@ -496,6 +527,6 @@ Module 19 — Testing AWS integrations           ⬜
 Module 20 — Performance optimization           ⬜
 Module 21 — Final production project           ⬜
 ────────────────────────────────────────────────────────
-Progress:  10 of 21 modules done  ▓▓▓▓▓▓▓▓▓░░░░░░░░░░░  ~48%
+Progress:  12 of 21 modules done  ▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░  ~57%
 (IAM, Module 3, is deferred until we reach deployment)
 ```

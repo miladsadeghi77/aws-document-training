@@ -6,6 +6,7 @@ import io.github.resilience4j.circuitbreaker.annotation.CircuitBreaker;
 import java.time.Duration;
 import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
@@ -15,14 +16,16 @@ import tools.jackson.databind.ObjectMapper;
 @Slf4j
 public class MetadataCache {
 
-  private static final Duration TTL = Duration.ofMinutes(5);
+  private final Duration ttl;
   private final StringRedisTemplate redisTemplate;
   private final ObjectMapper objectMapper;
 
-  public MetadataCache(StringRedisTemplate redisTemplate, ObjectMapper objectMapper) {
+  public MetadataCache(StringRedisTemplate redisTemplate,
+      ObjectMapper objectMapper,
+      @Value("${cache.metadata-ttl-minutes}") long ttl) {
     this.redisTemplate = redisTemplate;
     this.objectMapper = objectMapper;
-
+    this.ttl = Duration.ofMinutes(ttl);
   }
 
   @CircuitBreaker(name = "redis", fallbackMethod = "readFallback")
@@ -41,7 +44,7 @@ public class MetadataCache {
   @CircuitBreaker(name = "redis", fallbackMethod = "writeFallback")
   public void write(String cacheKey, DocumentMetadata metadata) {
     try {
-      redisTemplate.opsForValue().set(cacheKey, objectMapper.writeValueAsString(metadata), TTL);
+      redisTemplate.opsForValue().set(cacheKey, objectMapper.writeValueAsString(metadata), ttl);
     } catch (JacksonException e) {
       writeFallback(cacheKey, metadata, e);
     }

@@ -11,7 +11,9 @@ logging:
 spring:
   application.name: aws-document
   config:
-    import: aws-secretsmanager:oms/db
+    import:
+      - aws-secretsmanager:oms/db
+      - aws-parameterstore:/oms/dev/
   task:
     scheduling:
       pool:
@@ -26,9 +28,7 @@ spring:
         connection-timeout: 3000
         max-lifetime: 1800000
         leak-detection-threshold: 20000
-#    url: jdbc:postgresql://localhost:5436/oms
-#    username: oms
-#    password: oms
+
   jpa:
     hibernate:
       ddl-auto: validate
@@ -36,8 +36,8 @@ spring:
     open-in-view: false
   data:
     redis:
-      host: localhost
-      port: 6380
+      host: ${redis.host}
+      port: ${redis.port}
       timeout: 500ms
   cloud:
     aws:
@@ -62,6 +62,10 @@ spring:
         path-style-access-enabled: true
       secretsmanager:
         endpoint: ${AWS_ENDPOINT:http://localhost:4566}
+      parameterstore:
+        endpoint: ${AWS_ENDPOINT:http://localhost:4566}
+cache:
+  metadata-ttl-minutes: ${cache.metadata-ttl-minutes}
 aws:
   sns:
     topic-arn: ${SNS_TOPIC_ARN:arn:aws:sns:us-east-1:000000000000:oms-document-uploaded}

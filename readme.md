@@ -7,7 +7,7 @@
 
 A production-style Spring Boot application built as part of a structured AWS learning course for Java backend developers.
 
-The project integrates with AWS through **Spring Cloud AWS** (AWS SDK v2 under the hood), developed and tested locally with **LocalStack**, so no real AWS account is required. PostgreSQL (via Flyway) stores documents and the outbox, with DB credentials loaded from **Secrets Manager**. Redis caches document metadata, with a Resilience4j circuit breaker so a cache failure falls through to S3.
+The project integrates with AWS through **Spring Cloud AWS** (AWS SDK v2 under the hood), developed and tested locally with **LocalStack**, so no real AWS account is required. PostgreSQL (via Flyway) stores documents and the outbox, with DB credentials loaded from **Secrets Manager**. Non-secret environment values (Redis host/port, cache TTL) come from **Parameter Store**. Redis caches document metadata, with a Resilience4j circuit breaker so a cache failure falls through to S3.
 
 ---
 
@@ -38,6 +38,7 @@ The project integrates with AWS through **Spring Cloud AWS** (AWS SDK v2 under t
 | Local AWS        | LocalStack                         |
 | Database         | PostgreSQL 16, Flyway              |
 | Secrets          | AWS Secrets Manager                |
+| Config           | AWS Systems Manager Parameter Store|
 | Cache            | Redis 7, Spring Data Redis         |
 | Resilience       | Resilience4j 2.4.0                 |
 | Containerization | Docker / Docker Compose            |
@@ -57,9 +58,9 @@ The project integrates with AWS through **Spring Cloud AWS** (AWS SDK v2 under t
 | DynamoDB: Key design, Query vs Scan, GSI, Idempotency       | ✅ Complete  |
 | RDS with Spring Boot (PostgreSQL, Flyway)                   | ✅ Complete  |
 | ElastiCache (Redis) and a Resilience4j circuit breaker      | ✅ Complete  |
-| Spring Cloud AWS (S3, SQS, SNS, DynamoDB starters)          | ✅ Complete  |
+| Spring Cloud AWS (S3, SQS, SNS, DynamoDB, Secrets, SSM)     | ✅ Complete  |
 | Secrets Manager (DB credentials via `spring.config.import`) | ✅ Complete  |
-| Parameter Store                                             | ⬜ Pending   |
+| Parameter Store (Redis + cache TTL under `/oms/dev/`)       | ✅ Complete  |
 | Lambda                                                      | ⬜ Pending   |
 | API Gateway                                                 | ⬜ Pending   |
 | CloudWatch                                                  | ⬜ Pending   |
@@ -110,7 +111,7 @@ DocumentController
                               ┌─────────┴──────────┐
                               ▼                    ▼
                            Redis hit            S3 HeadObject
-                        (TTL 5 minutes)         on miss or open circuit
+                     (TTL from Parameter Store) on miss or open circuit
 ```
 
 ---
@@ -143,10 +144,21 @@ DocumentController
 - Secret JSON keys are `db.username` and `db.password` (LocalStack values: `oms` / `oms`)
 - JDBC URL remains configurable with `DB_URL` (default `jdbc:postgresql://localhost:5436/oms`)
 
+### Parameter Store
+
+- Imported with `spring.config.import: aws-parameterstore:/oms/dev/`
+- Path prefix `/oms/dev/` is stripped, so parameters become Spring properties:
+  - `/oms/dev/redis.host` → `redis.host`
+  - `/oms/dev/redis.port` → `redis.port`
+  - `/oms/dev/cache.metadata-ttl-minutes` → `cache.metadata-ttl-minutes`
+- Created by `init/05-create-ssm-parameter.sh` (LocalStack defaults: `localhost`, `6380`, `5`)
+
 ### Redis
 
+- Host and port come from Parameter Store (`${redis.host}`, `${redis.port}`)
 - `GET /api/documents/metadata` reads size and content type
-- Hits are served from Redis under `doc-metadata:{key}` with a 5-minute TTL
+- Hits are served from Redis under `doc-metadata:{key}`
+- Cache TTL is driven by `cache.metadata-ttl-minutes` from Parameter Store (default seed: 5 minutes)
 - A miss calls S3 `HeadObject` and then writes the cache
 
 ### Circuit breaker
@@ -166,7 +178,7 @@ DocumentController
 
 ### Spring Cloud AWS
 
-- Starters: `sqs`, `sns`, `dynamodb`, `s3`, `secrets-manager`
+- Starters: `sqs`, `sns`, `dynamodb`, `s3`, `secrets-manager`, `parameter-store`
 - Clients and templates are autoconfigured; LocalStack endpoints live under `spring.cloud.aws.*`
 - S3 uses path-style access for LocalStack (`path-style-access-enabled: true`)
 
@@ -237,7 +249,7 @@ src/main/resources/
     └── V1__create_documents_and_outbox.sql
 ```
 
-Outside `src/`, `init/` holds the LocalStack resource setup and `docker-compose.yml` starts LocalStack, PostgreSQL, and Redis. Create the DB secret with the commands in `create-secrectsmanager.txt` (secret payload: `secret.json`).
+Outside `src/`, `init/` holds the LocalStack resource setup (including SSM parameters in `05-create-ssm-parameter.sh`) and `docker-compose.yml` starts LocalStack, PostgreSQL, and Redis. Create the DB secret with the commands in `create-secrectsmanager.txt` (secret payload: `secret.json`).
 
 The layers follow a clean-architecture style: `api` handles HTTP, `domain` holds business logic, and `infrastracture` contains messaging, DynamoDB persistence, the outbox publisher, and the Redis cache. AWS clients are provided by Spring Cloud AWS autoconfiguration.
 
@@ -268,7 +280,7 @@ This starts:
 
 Database name, user, and password are all `oms`. Flyway applies `V1__create_documents_and_outbox.sql` when the application starts, so there is no manual SQL step. At runtime the app reads username/password from Secrets Manager secret `oms/db`.
 
-The `init/` folder contains the LocalStack setup: the S3 buckets, the SQS queues (including the DLQ), the SNS topic with its queue subscriptions, and the DynamoDB table. Steps 4 to 8 below are the equivalent manual commands, useful if you want to understand what the setup creates or need to recreate a single resource.
+The `init/` folder contains the LocalStack setup: the S3 buckets, the SQS queues (including the DLQ), the SNS topic with its queue subscriptions, the DynamoDB table, and Parameter Store values under `/oms/dev/`. Steps 4 to 9 below are the equivalent manual commands, useful if you want to understand what the setup creates or need to recreate a single resource.
 
 ### 2. Configure dummy AWS credentials
 
@@ -378,7 +390,23 @@ awslocal secretsmanager get-secret-value --secret-id oms/db
 {"db.username": "oms", "db.password": "oms"}
 ```
 
-### 9. Run the application
+### 9. Create Parameter Store values (non-secret config)
+
+Created by `init/05-create-ssm-parameter.sh`. Manual equivalent:
+
+```bash
+awslocal ssm put-parameter --name /oms/dev/redis.host --value localhost --type String
+awslocal ssm put-parameter --name /oms/dev/redis.port --value 6380 --type String
+awslocal ssm put-parameter --name /oms/dev/cache.metadata-ttl-minutes --value 5 --type String
+```
+
+To change a value later, add `--overwrite`. List with:
+
+```bash
+awslocal ssm get-parameters-by-path --path /oms/dev
+```
+
+### 10. Run the application
 
 **PowerShell**
 
@@ -412,12 +440,15 @@ Local defaults in `application.yml`:
 | Server port          | `8088`                                          |
 | PostgreSQL URL       | `jdbc:postgresql://localhost:5436/oms` (`DB_URL`) |
 | DB username/password | from Secrets Manager `oms/db`                   |
-| Redis                | `localhost:6380`, command timeout `500ms`       |
+| Redis host/port      | from Parameter Store `/oms/dev/redis.*`         |
+| Metadata cache TTL   | from Parameter Store `/oms/dev/cache.metadata-ttl-minutes` |
+| Redis command timeout| `500ms`                                         |
 | S3 bucket            | `oms-documents`                                 |
 | SNS topic            | `oms-document-uploaded`                         |
 | SQS queue            | `oms-documents`                                 |
 | DynamoDB table       | `oms-document-processing`                       |
-| Spring Cloud AWS     | `spring.cloud.aws.{s3,sqs,sns,dynamodb,secretsmanager}.endpoint` |
+| Spring Cloud AWS     | `spring.cloud.aws.{s3,sqs,sns,dynamodb,secretsmanager,parameterstore}.endpoint` |
+| Config imports       | `aws-secretsmanager:oms/db`, `aws-parameterstore:/oms/dev/` |
 
 Dummy AWS credentials (`test` / `test`) and the `us-east-1` region are enough when running against LocalStack.
 
@@ -446,7 +477,7 @@ curl -F "file=@./sample.pdf" http://localhost:8088/api/documents/upload
 # Get a presigned download URL
 curl "http://localhost:8088/api/documents/presigned-download-url?key=<your-key>"
 
-# Read metadata (first call misses Redis and stores it for 5 minutes)
+# Read metadata (first call misses Redis; TTL comes from Parameter Store)
 curl "http://localhost:8088/api/documents/metadata?key=<your-key>"
 
 # Check that the event reached the queues
@@ -468,6 +499,7 @@ After an upload, the outbox publisher sends the event on its 5-second schedule. 
 - **At-least-once processing**: `@SqsListener` acknowledgement mode `ON_SUCCESS` leaves failed messages for SQS retry / DLQ
 - **SNS envelope unwrapping**: `@SnsNotificationMessage` maps the SNS payload directly to `DocumentUploadedEvent`
 - **Secrets outside the repo runtime config**: DB credentials are resolved from Secrets Manager at startup
+- **Non-secret config in Parameter Store**: Redis connection and cache TTL are environment values under `/oms/dev/`, not hard-coded in `application.yml`
 - **Metadata cache with a circuit breaker**: Redis answers repeat metadata reads. When Redis is down or the breaker is open, the request reads S3 and the API still returns 200
 - **Environment parity**: the same code runs against LocalStack and real AWS; LocalStack only needs `AWS_ENDPOINT` (and path-style S3)
 
@@ -480,9 +512,9 @@ After an upload, the outbox publisher sends the event on its 5-second schedule. 
 | `Connection refused` on port 4566         | LocalStack is not running. Run `docker compose up -d` and check `docker compose ps`                           |
 | `Connection refused` on port 5436 or 6380 | Postgres or Redis is not running. Both come from the same `docker compose up -d`                             |
 | App fails resolving `db.username` / password | Secret `oms/db` is missing. Create it with step 8 (`create-secrectsmanager.txt`)                           |
+| App fails resolving `redis.host` / `redis.port` / cache TTL | Parameter Store path `/oms/dev/` is missing. Run step 9 or `init/05-create-ssm-parameter.sh` |
 | Flyway or Hibernate validation fails      | The database volume is from an older schema. Inspect `oms`, or recreate the `postgres_data` volume            |
 | `NoSuchBucket` / `QueueDoesNotExist`      | The `init/` setup did not run, or the container was recreated. Re-run it or use steps 4–7                     |
-
 | Consumer logs nothing after upload        | The event waits in `outbox_events` until the publisher runs. Then check that `oms-documents` is subscribed to the SNS topic (step 6) |
 | Metadata is always a cache miss           | Redis is down or the `redis` circuit breaker is open. The response still comes from S3. Check the breaker state log |
 | Presigned URL does not work from outside  | The URL host must be reachable from the client (`http://localhost:4566/...` with path-style). Check `AWS_ENDPOINT` |
@@ -517,8 +549,9 @@ Module 11 — Spring Cloud AWS                   ✅ Complete
              S3 · SQS (@SqsListener) · SNS (SnsTemplate) · DynamoDB Enhanced Client
 Module 12 — Secrets Manager                    ✅ Complete
              spring.config.import · DB credentials from oms/db
-Module 13 — Parameter Store                    ⬜
-Module 14 — Lambda for Java developers         ⬜
+Module 13 — Parameter Store                    ✅ Complete
+             /oms/dev path import · redis.host/port · cache.metadata-ttl-minutes
+Module 14 — Lambda for Java developers         🔄 Starting now
 Module 15 — API Gateway                        ⬜
 Module 16 — CloudWatch logging & monitoring    ⬜
 Module 17 — Infrastructure basics              ⬜
@@ -527,6 +560,6 @@ Module 19 — Testing AWS integrations           ⬜
 Module 20 — Performance optimization           ⬜
 Module 21 — Final production project           ⬜
 ────────────────────────────────────────────────────────
-Progress:  12 of 21 modules done  ▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░░  ~57%
+Progress:  13 of 21 modules done  ▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░░  ~62%
 (IAM, Module 3, is deferred until we reach deployment)
 ```

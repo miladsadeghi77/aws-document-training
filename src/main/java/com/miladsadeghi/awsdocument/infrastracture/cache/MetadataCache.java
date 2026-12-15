@@ -22,7 +22,7 @@ public class MetadataCache {
 
   public MetadataCache(StringRedisTemplate redisTemplate,
       ObjectMapper objectMapper,
-      @Value("${cache.metadata-ttl-minutes}") long ttl) {
+      @Value("${cache.metadata-ttl-minutes:5}") long ttl) {
     this.redisTemplate = redisTemplate;
     this.objectMapper = objectMapper;
     this.ttl = Duration.ofMinutes(ttl);
